@@ -27,7 +27,6 @@ import { subdivide }          from './subdivision.js';
 import { runExportPipeline }  from './exportPipeline.js';
 import { runPreviewPipeline, computeFaceNormals } from './previewPipeline.js';
 import { exportSTL, export3MF, buildSTLBuffer, downloadBlob } from './exporter.js';
-import { zipChunks } from './zipStream.js';
 import { mergeLinkedParts, triPartForInput, slicePipelineInput } from './linkedParts.js';
 import { buildAdjacency, bucketFill,
          buildExclusionOverlayGeo, buildFaceWeights } from './exclusion.js';
@@ -5758,7 +5757,7 @@ function _linkedTriPartFor(inputs) {
 
 /**
  * Run the export pipeline once per part (combined bounds → seamless texture),
- * restore each to its original file position and download all as one zip.
+ * restore each to its original file position and download each as its own STL.
  * Returns false when aborted.
  */
 async function _exportLinkedParts(inputs, linked, myToken) {
@@ -5790,7 +5789,7 @@ async function _exportLinkedParts(inputs, linked, myToken) {
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.BufferAttribute(result.positions, 3));
     if (result.normals) g.setAttribute('normal', new THREE.BufferAttribute(result.normals, 3));
-    entries.push([`${names[p]}${suffix}.stl`, [new Uint8Array(buildSTLBuffer(g))]]);
+    entries.push([`${names[p]}${suffix}.stl`, buildSTLBuffer(g)]);
     g.dispose();
   }
   _progressPart = null;
@@ -5801,8 +5800,14 @@ async function _exportLinkedParts(inputs, linked, myToken) {
   setProgress(0.98, t('progress.writingStl'));
   await yieldFrame();
   if (isStale()) return false;
-  const blob = await zipChunks(entries, isStale);
-  downloadBlob(blob, `${currentStlName}${suffix}.zip`);
+  // One STL per part, straight to the downloads folder (no zip). Spaced out
+  // a little: browsers drop back-to-back downloads triggered in one tick.
+  for (let i = 0; i < entries.length; i++) {
+    if (isStale()) return false;
+    const [name, buffer] = entries[i];
+    downloadBlob(new Blob([buffer], { type: 'application/octet-stream' }), name);
+    if (i < entries.length - 1) await new Promise(r => setTimeout(r, 400));
+  }
   return true;
 }
 
