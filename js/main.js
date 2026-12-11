@@ -5630,13 +5630,6 @@ async function handleExport(format = 'stl') {
 
     // Linked parts: one pipeline run per part, all with the combined bounds.
     const linkedTriPart = _linkedTriPartFor(inputs);
-    if (currentParts) {
-      const nt = inputs.positions.length / 9;
-      let fw = 0;
-      if (inputs.faceWeights) for (let t = 0; t < nt; t++) if (inputs.faceWeights[t * 3] > 0.99) fw++;
-      console.log(`[linked parts] whole model: ${nt} tris, linked=${!!linkedTriPart}, faceWeights ${inputs.faceWeights ? fw + ' masked' : 'none'}, ` +
-        `softExclude ${inputs.softExclude ? 'yes' : 'none'}, layers ${inputs.layers ? inputs.layers.length : 'none'}, selectionMode=${selectionMode}`);
-    }
     if (linkedTriPart) {
       if (format === '3mf') console.warn('[linked parts] exporting STL files (zip); 3MF is not supported for linked parts yet');
       const ok = await _exportLinkedParts(inputs, linkedTriPart, myToken);
@@ -5776,16 +5769,6 @@ async function _exportLinkedParts(inputs, triPart, myToken) {
   for (let p = 0; p < n; p++) {
     const sub = slicePipelineInput(inputs, triPart, p);
     if (!sub) continue;
-    {
-      // Diagnostics: how much of this part reaches the pipeline as masked.
-      const nt = sub.positions.length / 9;
-      let fw = 0, se = 0;
-      if (sub.faceWeights) for (let t = 0; t < nt; t++) if (sub.faceWeights[t * 3] > 0.99) fw++;
-      if (sub.softExclude) for (let k = 0; k < sub.softExclude.length; k++) if (sub.softExclude[k] > 0) se++;
-      console.log(`[linked parts] ${names[p]}: ${nt} tris, faceWeights ${sub.faceWeights ? fw + ' masked' : 'none'}, ` +
-        `softExclude ${sub.softExclude ? se + ' corners' : 'none'}, layers ${sub.layers ? sub.layers.length : 'none'}` +
-        (sub.layers ? ' ' + sub.layers.map((l, i) => `L${i}: hard ${l.hardFaces ? l.hardFaces.reduce((a, b) => a + (b ? 1 : 0), 0) : 'none'}, exclude ${l.exclude ? l.exclude.reduce((a, b) => a + (b > 0 ? 1 : 0), 0) : 'none'}`).join('; ') : ''));
-    }
     _progressPart = { k: p, n, name: names[p] };
     const result = await runPipeline({
       ...sub,
