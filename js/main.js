@@ -5919,7 +5919,12 @@ async function _exportLinkedParts(inputs, linked, myToken) {
   const names = currentParts.names;
   const n = names.length;
   const texLabel = inputs.label;
-  const suffix = inputs.layers ? `_${texLabel}` : `_${texLabel}_amp${settings.amplitude.toFixed(2).replace('.', 'p')}`;
+  // File names: <part>_<texture>_<turn>deg.stl — texture is the selected map's
+  // name (a custom map's file name without its extension).
+  const entry = activeMapEntry;
+  const rawTex = inputs.layers && inputs.layers.length > 1 ? texLabel
+    : entry ? (entry.isCustom ? String(entry.name || 'custom').replace(/\.[^.]+$/, '') : String(entry.name)) : texLabel;
+  const texName = rawTex.trim().replace(/\s+/g, '-').replace(/[^\w.\-]/g, '') || 'texture';
   const entries = [];
   const warnings = new Set();
 
@@ -5948,7 +5953,8 @@ async function _exportLinkedParts(inputs, linked, myToken) {
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.BufferAttribute(result.positions, 3));
     if (result.normals) g.setAttribute('normal', new THREE.BufferAttribute(result.normals, 3));
-    entries.push([`${names[p]}${suffix}.stl`, buildSTLBuffer(g)]);
+    const deg = +(currentParts.texAngles[p] || 0).toFixed(1);
+    entries.push([`${names[p]}_${texName}_${deg}deg.stl`, buildSTLBuffer(g)]);
     g.dispose();
   }
   _progressPart = null;
