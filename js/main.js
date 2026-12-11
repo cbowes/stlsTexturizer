@@ -26,7 +26,9 @@ import { createPreviewMaterial, updateMaterial, MAX_LAYERS } from './previewMate
 import { subdivide }          from './subdivision.js';
 import { runExportPipeline }  from './exportPipeline.js';
 import { runPreviewPipeline, computeFaceNormals } from './previewPipeline.js';
-import { exportSTL, export3MF } from './exporter.js';
+import { exportSTL, export3MF, buildSTLBuffer, downloadBlob } from './exporter.js';
+import { zipChunks } from './zipStream.js';
+import { mergeLinkedParts, triPartForInput, slicePipelineInput } from './linkedParts.js';
 import { buildAdjacency, bucketFill,
          buildExclusionOverlayGeo, buildFaceWeights } from './exclusion.js';
 import { buildSoftExclusion, softPaintedFaces } from './softMask.js';
@@ -46,6 +48,8 @@ import { readBoundedZip } from './boundedZip.js';
 
 let currentGeometry   = null;   // original loaded geometry
 let currentBounds     = null;   // bounds of the original geometry
+let currentParts      = null;   // linked parts: { names, triPart } (triPart = part per base triangle), else null
+let _progressPart     = null;   // { k, n } while a linked export runs its k-th part
 // Forward rigid transform from the file's original coordinates to the in-app
 // (centered, possibly rotated) working space: mem = poseRot·orig + poseTrans.
 // Import centering, in-app rotation, and place-on-face all fold into it; the
@@ -356,7 +360,8 @@ const stepImportCancel  = document.getElementById('step-import-cancel');
 // the stats belong to.
 function _setMeshInfo(triCount, mb, sx, sy, sz) {
   const stats = t('ui.meshInfo', { n: triCount.toLocaleString(), mb, sx, sy, sz });
-  const fileName = currentStlName ? `${currentStlName}${currentStlExt}` : '';
+  const fileName = currentParts ? `${currentParts.names.join(' + ')} (linked)`
+                 : currentStlName ? `${currentStlName}${currentStlExt}` : '';
   meshInfo.textContent = fileName ? `${fileName} · ${stats}` : stats;
 }
 const exportBtn        = document.getElementById('export-btn');
@@ -1485,9 +1490,13 @@ function syncSmoothBottomToLimit() {
 function wireEvents() {
   // ── Model loading ──
   stlFileInput.addEventListener('change', (e) => {
-    const file = e.target.files[0];
+    const picked = [...e.target.files];
+    const file = picked[0];
     if (!file) return;
     e.target.value = '';
+    // Several model files at once → linked parts (shared texture frame).
+    const models = picked.filter(f => MODEL_FILE_RE.test(f.name));
+    if (models.length > 1) { handleLinkedModelFiles(models); return; }
     // macOS pickers ignore the accept filter, so check the type here too (#124).
     if (/\.bumpmesh$/i.test(file.name)) { importProject(file).catch(err => alert(t('alerts.importFailed', { msg: err.message }))); return; }
     if (!MODEL_FILE_RE.test(file.name)) { alert(t('alerts.unsupportedModelType', { name: file.name })); return; }
@@ -1506,7 +1515,9 @@ function wireEvents() {
     const files = [...e.dataTransfer.files];
     const bmFile = files.find(f => /\.bumpmesh$/i.test(f.name));
     if (bmFile) { importProject(bmFile).catch(err => alert(t('alerts.importFailed', { msg: err.message }))); return; }
-    const file = files.find(f => MODEL_FILE_RE.test(f.name));
+    const models = files.filter(f => MODEL_FILE_RE.test(f.name));
+    if (models.length > 1) { handleLinkedModelFiles(models); return; }
+    const file = models[0];
     if (file) handleModelFile(file);
     else if (files.length) alert(t('alerts.unsupportedModelType', { name: files[0].name }));
   });
@@ -4141,6 +4152,7 @@ function loadDefaultCube() {
   currentPoseRot   = new THREE.Quaternion(); // authored at the origin — nothing to restore
   currentPoseTrans = new THREE.Vector3();
   currentStlName  = 'cube_50x50x50';
+  currentParts    = null;
   currentStlExt   = '.stl';
   checkAmplitudeWarning();
 
@@ -4281,9 +4293,36 @@ function closeStepDialog() {
   stepOverlay.classList.add('hidden');
 }
 
+/**
+ * Load several model files as linked parts: each is put back at its original
+ * file position and they share one texture frame (linkedParts.js). Export then
+ * writes every part as its own STL (zipped).
+ */
+async function handleLinkedModelFiles(files) {
+  if (files.some(f => /\.(step|stp)$/i.test(f.name))) {
+    alert('Linked parts: STEP files are not supported yet. Export the parts as STL, OBJ or 3MF.');
+    return;
+  }
+  let merged;
+  try {
+    const loaded = [];
+    for (const f of files) {
+      const r = await loadModelFile(f);
+      loaded.push({ name: f.name.replace(/\.(stl|obj|3mf)$/i, ''), geometry: r.geometry, originOffset: r.originOffset });
+    }
+    merged = mergeLinkedParts(loaded);
+    for (const l of loaded) l.geometry.dispose();
+  } catch (err) {
+    console.error('Failed to load linked parts:', err);
+    alert(t('alerts.loadFailed', { msg: err.message }));
+    return;
+  }
+  await handleModelFile({ name: `${merged.parts.names[0]}_linked.stl` }, null, merged);
+}
+
 let _importSeq = 0; // guards the shared progress bar against superseded imports
 
-async function handleModelFile(file, stepSettings = null) {
+async function handleModelFile(file, stepSettings = null, preloaded = null) {
   const isStep = /\.(step|stp)$/i.test(file.name);
   // A STEP file without chosen settings goes through the import dialog first;
   // the dialog's Import button re-enters here with settings resolved.
@@ -4298,7 +4337,7 @@ async function handleModelFile(file, stepSettings = null) {
     importProgress.classList.remove('hidden');
   }
   try {
-    const { geometry, bounds, nanCount, degenerateCount, originOffset, step } =
+    const { geometry, bounds, nanCount, degenerateCount, originOffset, step } = preloaded ||
       await loadModelFile(file, { settings: stepSettings, onProgress: _setImportProgress });
 
     // Invalidate any in-flight async operations tied to the previous model
@@ -4313,6 +4352,7 @@ async function handleModelFile(file, stepSettings = null) {
     currentStlName  = file.name.replace(/\.(stl|obj|3mf|step|stp)$/i, '');
     const _extMatch = file.name.match(/\.(stl|obj|3mf|step|stp)$/i);
     currentStlExt   = _extMatch ? _extMatch[0].toLowerCase() : '';
+    currentParts    = (preloaded && preloaded.parts) || null;
     checkAmplitudeWarning();
 
     // Surface the STEP conversion verdict without blocking the user.
@@ -5588,6 +5628,18 @@ async function handleExport(format = 'stl') {
     if (exportToken !== myToken) return;
     const inputs = _pipelineInputs();
 
+    // Linked parts: one pipeline run per part, all with the combined bounds.
+    const linkedTriPart = _linkedTriPartFor(inputs);
+    if (linkedTriPart) {
+      if (format === '3mf') console.warn('[linked parts] exporting STL files (zip); 3MF is not supported for linked parts yet');
+      const ok = await _exportLinkedParts(inputs, linkedTriPart, myToken);
+      if (!ok) return;
+      exportSucceeded = true;
+      setProgress(1.0, t('progress.done'));
+      setTimeout(() => { exportProgress.classList.add('hidden'); setProgress(0, ''); }, 1500);
+      return;
+    }
+
     // Run the heavy pipeline (subdivide → regularize → displace → decimate →
     // bottom snaps → repair), preferably in the export worker so the UI stays
     // responsive and background-tab throttling can't stall it. Falls back to
@@ -5677,12 +5729,76 @@ async function handleExport(format = 'stl') {
     // Intermediate geometries live inside the pipeline (worker or inline) and
     // are disposed there; only the reconstructed output remains on this side.
     if (finalGeometry) finalGeometry.dispose();
+    _progressPart = null;
     // Hide progress immediately on error or stale abort; success hides it after 1500 ms.
     if (!exportSucceeded) exportProgress.classList.add('hidden');
     isExporting = false;
     exportBtn.classList.remove('busy');
     export3mfBtn.classList.remove('busy');
   }
+}
+
+// ── Linked parts export ─────────────────────────────────────────────────────
+
+/** Part id per triangle of the pipeline input, or null when not in linked mode. */
+function _linkedTriPartFor(inputs) {
+  if (!currentParts) return null;
+  if (currentParts.triPart.length !== currentGeometry.attributes.position.count / 3) {
+    console.warn('[linked parts] mesh no longer matches the loaded parts — exporting as one model');
+    return null;
+  }
+  const triCount = inputs.positions.length / 9;
+  const split = !!(paintTree && !paintTree.isFlat && paintFlat);
+  return triPartForInput(currentParts.triPart, triCount, split ? paintFlat.faceParentId : null);
+}
+
+/**
+ * Run the export pipeline once per part (combined bounds → seamless texture),
+ * restore each to its original file position and download all as one zip.
+ * Returns false when aborted.
+ */
+async function _exportLinkedParts(inputs, triPart, myToken) {
+  const isStale = () => exportToken !== myToken;
+  const names = currentParts.names;
+  const n = names.length;
+  const texLabel = inputs.label;
+  const suffix = inputs.layers ? `_${texLabel}` : `_${texLabel}_amp${settings.amplitude.toFixed(2).replace('.', 'p')}`;
+  const entries = [];
+  const warnings = new Set();
+
+  for (let p = 0; p < n; p++) {
+    const sub = slicePipelineInput(inputs, triPart, p);
+    if (!sub) continue;
+    _progressPart = { k: p, n, name: names[p] };
+    const result = await runPipeline({
+      ...sub,
+      settings: _owSettings(settings),
+      bounds: currentBounds,          // COMBINED bounds — the whole point
+      regularizeOpts: _regularizeOpts(),
+      mode: 'export',
+    }, _onExportPipelineEvent, isStale);
+    if (!result || isStale()) return false;
+    if (result.safetyCapHit) warnings.add(t('warnings.safetyCapHit'));
+    if (result.lockedOverBudget) warnings.add(t('warnings.preserveOverBudget'));
+
+    _restoreOriginalPose(result.positions, result.normals);
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(result.positions, 3));
+    if (result.normals) g.setAttribute('normal', new THREE.BufferAttribute(result.normals, 3));
+    entries.push([`${names[p]}${suffix}.stl`, [new Uint8Array(buildSTLBuffer(g))]]);
+    g.dispose();
+  }
+  _progressPart = null;
+
+  triLimitWarning.classList.toggle('hidden', warnings.size === 0);
+  triLimitWarning.textContent = [...warnings].join(' ');
+
+  setProgress(0.98, t('progress.writingStl'));
+  await yieldFrame();
+  if (isStale()) return false;
+  const blob = await zipChunks(entries, isStale);
+  downloadBlob(blob, `${currentStlName}${suffix}.zip`);
+  return true;
 }
 
 // ── Pipeline progress mapping (worker events → progress bar) ────────────────
@@ -6082,6 +6198,11 @@ async function runPreviewBuild(input, isStale) {
 }
 
 function setProgress(fraction, label) {
+  if (_progressPart) {
+    // Linked export: each part's run fills its own slice of the bar.
+    fraction = (_progressPart.k + fraction) / _progressPart.n;
+    label = `${_progressPart.name} (${_progressPart.k + 1}/${_progressPart.n}) · ${label}`;
+  }
   const pct = Math.round(fraction * 100);
   exportProgBar.style.width = `${pct}%`;
   exportProgPct.textContent = `${pct}%`;
@@ -6228,6 +6349,7 @@ function adoptBakedGeometry(geometry, bounds, opts = {}) {
   currentGeometry = geometry;
   currentBounds   = bounds;
   currentStlName  = `${currentStlName}_baked`;
+  currentParts    = null;   // the baked mesh's triangles no longer map to the parts
   checkAmplitudeWarning();
 
   geometry = currentGeometry;

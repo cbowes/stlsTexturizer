@@ -39,6 +39,16 @@ function triggerDownload(buffer, filename, mime = 'application/octet-stream') {
  * @param {string} [filename]
  */
 export function exportSTL(geometry, filename = 'textured.stl') {
+  triggerDownload(buildSTLBuffer(geometry), filename);
+}
+
+/** Save an already-built Blob (e.g. a zip of linked-part STLs). */
+export function downloadBlob(blob, filename) {
+  triggerDownload(blob, filename);
+}
+
+/** Binary STL bytes for a non-indexed geometry (see exportSTL). */
+export function buildSTLBuffer(geometry) {
   const posArr = geometry.attributes.position.array;
   const norArr = geometry.attributes.normal
     ? geometry.attributes.normal.array
@@ -85,7 +95,7 @@ export function exportSTL(geometry, filename = 'textured.stl') {
     // Attribute byte count: 0 (already zero-filled)
   }
 
-  triggerDownload(buffer, filename);
+  return buffer;
 }
 
 /**
