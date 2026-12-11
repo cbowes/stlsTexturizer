@@ -222,6 +222,19 @@ export async function runExportPipeline(rawInput, onEvent = () => {}, shouldAbor
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.BufferAttribute(input.positions, 3));
 
+  // Linked parts: faces pressed against another part are never textured.
+  // Folded into the exclusion weights so subdivision and the mask treat them
+  // like painted-out faces; displacement additionally ignores them where they
+  // meet the textured surface (jointFace attribute, below).
+  const jointFaces = input.jointFaces && input.jointFaces.some(v => v) ? input.jointFaces : null;
+  if (jointFaces) {
+    const fw = input.faceWeights ? Float32Array.from(input.faceWeights) : new Float32Array(jointFaces.length * 3);
+    for (let t = 0; t < jointFaces.length; t++) {
+      if (jointFaces[t]) fw[t * 3] = fw[t * 3 + 1] = fw[t * 3 + 2] = 1;
+    }
+    input.faceWeights = fw;
+  }
+
   // Hoist intermediates so the finally block can always dispose them.
   let subdivided    = null;
   let displaced     = null;
@@ -244,7 +257,7 @@ export async function runExportPipeline(rawInput, onEvent = () => {}, shouldAbor
     // Soft-brush paint (and every layer's mask) reaches the refined mesh
     // through the parent-face map, so it needs real parents in export mode too.
     const layers = Array.isArray(input.layers) && input.layers.length ? input.layers : null;
-    const trackParents = mode === 'bake' || !!input.softExclude || !!layers;
+    const trackParents = mode === 'bake' || !!input.softExclude || !!layers || !!jointFaces;
 
     // Regularize sub-slivers, then re-subdivide stretched edges. Skipped when
     // the Advanced toggle is off. Without parent tracking a zero parent map
@@ -281,6 +294,14 @@ export async function runExportPipeline(rawInput, onEvent = () => {}, shouldAbor
       subdivided.setAttribute('softExclude', new THREE.BufferAttribute(interpolateFromParents(
         subdivided.attributes.position.array, faceParentId, input.positions, input.softExclude
       ), 1));
+    }
+
+    if (jointFaces) {
+      const jf = new Float32Array(faceParentId.length * 3);
+      for (let t = 0; t < faceParentId.length; t++) {
+        if (jointFaces[faceParentId[t]]) jf[t * 3] = jf[t * 3 + 1] = jf[t * 3 + 2] = 1;
+      }
+      subdivided.setAttribute('jointFace', new THREE.BufferAttribute(jf, 1));
     }
 
     const subTriCount = subdivided.attributes.position.count / 3;

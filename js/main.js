@@ -5749,7 +5749,11 @@ function _linkedTriPartFor(inputs) {
   }
   const triCount = inputs.positions.length / 9;
   const split = !!(paintTree && !paintTree.isFlat && paintFlat);
-  return triPartForInput(currentParts.triPart, triCount, split ? paintFlat.faceParentId : null);
+  const parentId = split ? paintFlat.faceParentId : null;
+  const triPart = triPartForInput(currentParts.triPart, triCount, parentId);
+  if (!triPart) return null;
+  const jointFaces = currentParts.jointFaces ? triPartForInput(currentParts.jointFaces, triCount, parentId) : null;
+  return { triPart, jointFaces };
 }
 
 /**
@@ -5757,7 +5761,8 @@ function _linkedTriPartFor(inputs) {
  * restore each to its original file position and download all as one zip.
  * Returns false when aborted.
  */
-async function _exportLinkedParts(inputs, triPart, myToken) {
+async function _exportLinkedParts(inputs, linked, myToken) {
+  const { triPart, jointFaces } = linked;
   const isStale = () => exportToken !== myToken;
   const names = currentParts.names;
   const n = names.length;
@@ -5767,7 +5772,7 @@ async function _exportLinkedParts(inputs, triPart, myToken) {
   const warnings = new Set();
 
   for (let p = 0; p < n; p++) {
-    const sub = slicePipelineInput(inputs, triPart, p);
+    const sub = slicePipelineInput(inputs, triPart, p, jointFaces);
     if (!sub) continue;
     _progressPart = { k: p, n, name: names[p] };
     const result = await runPipeline({

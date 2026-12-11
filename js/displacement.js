@@ -195,6 +195,22 @@ export function applyDisplacementLayers(geometry, layers, settings, bounds, onPr
   // its neighbours' other positions are not.
   const excludedPos = ewAttr ? new Uint8Array(uniqueCount) : null;
 
+  // Linked parts: joint faces (pressed against another part, always excluded).
+  // At a position shared with ordinary faces they are left out entirely — no
+  // pin, no normal, no angle mask — so the Smooth Mask does not fade the
+  // texture there and the edge moves exactly like the textured surface beside
+  // it, matching the neighbouring part. Positions touching only joint faces
+  // stay pinned as usual.
+  const jfAttr = geometry.attributes.jointFace || null;
+  let touchesOrdinary = null;
+  if (jfAttr) {
+    touchesOrdinary = new Uint8Array(uniqueCount);
+    for (let t = 0; t < count; t += 3) {
+      if (jfAttr.getX(t) > 0.5) continue;
+      touchesOrdinary[vertexId[t]] = touchesOrdinary[vertexId[t + 1]] = touchesOrdinary[vertexId[t + 2]] = 1;
+    }
+  }
+
   // Per-layer mask state on the welded vertices. Copies of one position can
   // disagree where hard mask meets soft paint; the most-masked copy wins (the
   // same rule as the seal below), so every copy is displaced identically and
@@ -279,8 +295,10 @@ export function applyDisplacementLayers(geometry, layers, settings, bounds, onPr
       cenX = (vA.x + vB.x + vC.x) / 3; cenY = (vA.y + vB.y + vC.y) / 3; cenZ = (vA.z + vB.z + vC.z) / 3;
     }
 
+    const isJoint = jfAttr !== null && jfAttr.getX(t) > 0.5;
     for (let v = 0; v < 3; v++) {
       const vid = vertexId[t + v];
+      if (isJoint && touchesOrdinary[vid]) continue;   // joint edge: ignore this face here
       if (userExcluded && excludedPos) excludedPos[vid] = 1;
       for (const l of layers) {
         if (l._softMax) {

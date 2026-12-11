@@ -404,6 +404,7 @@ export function remapPipelineInput(input, positions, keep) {
     positions,
     faceWeights: perCorner(input.faceWeights),
     softExclude: perCorner(input.softExclude),
+    jointFaces: perFace(input.jointFaces),
     layers: Array.isArray(input.layers)
       ? input.layers.map((l) => ({ ...l, hardFaces: perFace(l.hardFaces), exclude: perCorner(l.exclude) }))
       : input.layers,
