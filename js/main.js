@@ -2361,6 +2361,24 @@ function _baseFaceOf(faceIndex, geometry) {
   return faceIndex;
 }
 
+/**
+ * Linked parts: per-face joint flags (faces pressed against another part) on
+ * whatever mesh is shown — base, paint-split or refined preview — or null.
+ * The preview ignores these faces for the Smooth Mask, as the export does.
+ */
+function _jointFacesOn(geometry) {
+  const base = currentParts && currentParts.jointFaces;
+  if (!base || !geometry) return null;
+  const triCount = geometry.attributes.position.count / 3;
+  if (geometry === currentGeometry) return triCount === base.length ? base : null;
+  const mapped = (geometry === dispPreviewGeometry && dispPreviewParentMap) ||
+                 (geometry === paintGeometry && paintFlat);
+  if (!mapped) return null;
+  const out = new Uint8Array(triCount);
+  for (let t = 0; t < triCount; t++) out[t] = base[_baseFaceOf(t, geometry)] || 0;
+  return out;
+}
+
 // Debug panel: dump vertex coords + edge stats for the *visually picked*
 // triangle on the currently rendered mesh.  Used to investigate sliver chains:
 // pickTriangle() collapses to the original-mesh ancestor (needed by
@@ -4885,6 +4903,7 @@ function applyFalloffCurve(t, mode = settings.boundaryFalloffCurve) {
  *   when the layer has no boundary on this geometry
  */
 function computeBoundaryFalloff(geometry, userMaskedFaces, falloff, curve) {
+  const jointFaces = _jointFacesOn(geometry);
   const posAttr = geometry.attributes.position;
   const posCount = posAttr.count;
   const triCount = posCount / 3;
@@ -4940,6 +4959,7 @@ function computeBoundaryFalloff(geometry, userMaskedFaces, falloff, curve) {
     fn.crossVectors(e1, e2);
     const area = fn.length();
     const masked = faceMask[t] < 0.5;
+    const joint = jointFaces !== null && jointFaces[t] === 1;   // linked parts: not a mask edge
 
     for (let v = 0; v < 3; v++) {
       tmpV.fromBufferAttribute(posAttr, t * 3 + v);
@@ -4949,6 +4969,7 @@ function computeBoundaryFalloff(geometry, userMaskedFaces, falloff, curve) {
         idPosX[id] = tmpV.x; idPosY[id] = tmpV.y; idPosZ[id] = tmpV.z;
       }
       vertId[t * 3 + v] = id;
+      if (joint) continue;
       if (masked) maskedArea[id] += area;
       totalArea[id] += area;
       // Track user-mask area per position to classify boundary type
@@ -5095,6 +5116,7 @@ function computeBoundaryEdges(geometry, userMaskedFaces, falloff) {
     faceMaskBool[t] = angleMask > 0.5 ? 1 : 0;
   }
 
+  const jointFaces = _jointFacesOn(geometry);   // linked parts: never a mask edge
   const QUANT = 1e4;
   const weldMap = new QuantizedPointMap(QUANT, Math.min(posCount, 1 << 22));
   let nUnique = 0;
@@ -5109,6 +5131,7 @@ function computeBoundaryEdges(geometry, userMaskedFaces, falloff) {
   const ptx = new Float64Array(3), pty = new Float64Array(3), ptz = new Float64Array(3);
 
   for (let t = 0; t < triCount; t++) {
+    if (jointFaces && jointFaces[t]) continue;
     for (let v = 0; v < 3; v++) {
       tmpV.fromBufferAttribute(posAttr, t * 3 + v);
       const id = weldMap.getOrSet(tmpV.x, tmpV.y, tmpV.z, nUnique);
