@@ -409,7 +409,12 @@ export function applyDisplacementLayers(geometry, layers, settings, bounds, onPr
     // For each node id, neighbors[csrStart[id]..csrStart[id+1]) is the
     // contiguous slice of neighbour ids.
     const degree = new Uint32Array(nodeCount);
+    // Linked parts: joint faces stay out of the graph, so their axial normals
+    // can't bleed into the side wall's blend normal and flip the wall near the
+    // joint to the cap projection (streaks along the joint).
+    const skipFace = (t) => jfAttr !== null && jfAttr.getX(t) > 0.5;
     for (let t = 0; t < count; t += 3) {
+      if (skipFace(t)) continue;
       const a = nodeOf(t), b = nodeOf(t + 1), c = nodeOf(t + 2);
       if (a !== b) { degree[a]++; degree[b]++; }
       if (b !== c) { degree[b]++; degree[c]++; }
@@ -421,6 +426,7 @@ export function applyDisplacementLayers(geometry, layers, settings, bounds, onPr
     const neighbors = new Uint32Array(totalEdges);
     const cursor = new Uint32Array(nodeCount);
     for (let t = 0; t < count; t += 3) {
+      if (skipFace(t)) continue;
       const a = nodeOf(t), b = nodeOf(t + 1), c = nodeOf(t + 2);
       if (a !== b) { neighbors[csrStart[a] + cursor[a]++] = b; neighbors[csrStart[b] + cursor[b]++] = a; }
       if (b !== c) { neighbors[csrStart[b] + cursor[b]++] = c; neighbors[csrStart[c] + cursor[c]++] = b; }
