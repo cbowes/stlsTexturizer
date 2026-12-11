@@ -438,6 +438,19 @@ const vertexShader = /* glsl */`
   attribute vec4  layerFalloff;   // per-layer boundary falloff (0 at a mask edge → 1 beyond the falloff distance)
   attribute float boundaryMaskTypeAttr;
   attribute vec2  outlineWrap;    // outline wrap: (share of the outline, rise) — outlineWrap.js
+  attribute float partTexAngle;   // linked parts: this part's texture turn about Z (radians, anticlockwise); 0 when absent
+  uniform   vec2  partPivot;      // axis the part textures turn about (the cylinder axis)
+  varying   vec3  vMapPos;        // position the texture is looked up at (turned by -partTexAngle)
+
+  vec3 _turnZ(vec3 p, float a, vec2 c) {
+    float cs = cos(a), sn = sin(a);
+    vec2 d = p.xy - c;
+    return vec3(c + vec2(cs * d.x - sn * d.y, sn * d.x + cs * d.y), p.z);
+  }
+  vec3 _turnDirZ(vec3 n, float a) {
+    float cs = cos(a), sn = sin(a);
+    return vec3(cs * n.x - sn * n.y, sn * n.x + cs * n.y, n.z);
+  }
 
   varying vec2  vOutlineWrap;
   varying vec3  vModelPos;    // ORIGINAL model-space position → UV computation in fragment
@@ -477,8 +490,15 @@ const vertexShader = /* glsl */`
     vAngleMask    = angleMask;
     vMaskType     = boundaryMaskTypeAttr;
 
+    // Linked parts: turning a part's texture anticlockwise by a = sampling the
+    // texture at the position turned clockwise by a (same as displacement.js
+    // export path, which turns the part's geometry instead).
+    float turn = -partTexAngle;
+    vec3 mapPos = _turnZ(position, turn, partPivot);
+    vec3 mapN   = _turnDirZ(safeN, turn);
+
     if (useDisplacement == 1) {
-      float h = compositeHeight(position, safeN, safeN, layerMask * layerFalloff * angleMask);
+      float h = compositeHeight(mapPos, mapN, mapN, layerMask * layerFalloff * angleMask);
 
       // Displace along smooth normal so all copies of the same position
       // arrive at the same point (watertight, no cracks).
@@ -490,7 +510,8 @@ const vertexShader = /* glsl */`
 
     // Always pass the ORIGINAL position for UV computation in the fragment shader.
     vModelPos    = position;
-    vModelNormal = fN;
+    vMapPos      = mapPos;
+    vModelNormal = _turnDirZ(fN, turn);
     // Clipped (section view) on the displaced position, so the cut follows the preview surface.
     vec4 mvPosition = modelViewMatrix * vec4(pos, 1.0);
     #include <clipping_planes_vertex>
@@ -515,6 +536,7 @@ const fragmentShader = /* glsl */`
 
   varying vec2  vOutlineWrap;
   varying vec3  vModelPos;
+  varying vec3  vMapPos;
   varying vec3  vModelNormal;
   varying vec3  vViewPos;
   varying vec3  vNormal;
@@ -529,10 +551,10 @@ const fragmentShader = /* glsl */`
   // Fold layer l's screen-space height gradient (scaled by its amplitude and
   // weighted by wl) into the running bump sums with the over/add recurrence.
   void bumpLayer(int l, vec3 PN, float wl, inout float dhx, inout float dhy, inout float coverSum) {
-    float hRaw = computeHeightAtPoint(l, vModelPos, PN, vModelNormal);
+    float hRaw = computeHeightAtPoint(l, vMapPos, PN, vModelNormal);
     // A stamp's coverage uses the attribute face normal: its orientation is
     // the mesh's, whereas PN's sign follows the screen-space derivatives.
-    wl *= stampCover(l, vModelPos, vModelNormal);
+    wl *= stampCover(l, vMapPos, vModelNormal);
     float gx = dFdx(hRaw) * layerAmp[l];
     float gy = dFdy(hRaw) * layerAmp[l];
     if (layerAdd[l] == 1) {
@@ -550,8 +572,8 @@ const fragmentShader = /* glsl */`
     vec3 N = normalize(vNormal) * (gl_FrontFacing ? 1.0 : -1.0);
 
     // Face-stable projection normal via dFdx, shared by every layer.
-    vec3 _dpx = dFdx(vModelPos);
-    vec3 _dpy = dFdy(vModelPos);
+    vec3 _dpx = dFdx(vMapPos);
+    vec3 _dpy = dFdy(vMapPos);
     vec3 _fN  = cross(_dpx, _dpy);
     vec3 PN   = length(_fN) > 1e-10 ? normalize(_fN) : vModelNormal;
 
@@ -791,6 +813,7 @@ export function updateMaterial(material, layers, settings) {
   u.boundsMin.value.copy(b.min);
   u.boundsSize.value.copy(b.size);
   u.boundsCenter.value.copy(b.center);
+  u.partPivot.value.set(settings.partPivotX ?? b.center.x, settings.partPivotY ?? b.center.y);
   u.bottomAngleLimit.value = settings.bottomAngleLimit ?? 5.0;
   u.topAngleLimit.value    = settings.topAngleLimit    ?? 0.0;
   u.noDownwardZ.value      = settings.noDownwardZ      ? 1 : 0;
@@ -841,6 +864,7 @@ function buildUniforms() {
     boundsMin:       { value: new THREE.Vector3() },
     boundsSize:       { value: new THREE.Vector3(1, 1, 1) },
     boundsCenter:     { value: new THREE.Vector3() },
+    partPivot:        { value: new THREE.Vector2() },
     bottomAngleLimit: { value: 5.0 },
     topAngleLimit:    { value: 0.0 },
     noDownwardZ:      { value: 0 },

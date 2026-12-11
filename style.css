@@ -2722,3 +2722,5 @@ input[type="number"].val:focus { outline: none; border-color: var(--accent); }
   border-color: var(--accent);
   color: var(--text);
 }
+/* Linked parts panel (fork): hidden unless several parts are loaded together. */
+#linked-parts-section.hidden { display: none; }

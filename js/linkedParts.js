@@ -62,7 +62,13 @@ export function mergeLinkedParts(loaded) {
   const jointFaces = findJointFaces(pos, triPart);
   return {
     geometry, bounds, nanCount, degenerateCount, originOffset,
-    parts: { names: uniqueNames(loaded.map(l => l.name)), triPart, jointFaces },
+    parts: {
+      names: uniqueNames(loaded.map(l => l.name)), triPart, jointFaces,
+      // Per-part texture turn about the cylinder axis, degrees anticlockwise
+      // seen from +Z — lines the pattern up on parts that screw together and
+      // stop a little short of (or past) the CAD position.
+      texAngles: new Float32Array(loaded.length),
+    },
   };
 }
 

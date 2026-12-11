@@ -2367,16 +2367,102 @@ function _baseFaceOf(faceIndex, geometry) {
  * The preview ignores these faces for the Smooth Mask, as the export does.
  */
 function _jointFacesOn(geometry) {
-  const base = currentParts && currentParts.jointFaces;
+  return _perBaseFaceOn(currentParts && currentParts.jointFaces, geometry, Uint8Array);
+}
+
+/** A per-base-face array carried onto the mesh on screen (base, paint-split or refined preview), or null. */
+function _perBaseFaceOn(base, geometry, Ctor) {
   if (!base || !geometry) return null;
   const triCount = geometry.attributes.position.count / 3;
   if (geometry === currentGeometry) return triCount === base.length ? base : null;
   const mapped = (geometry === dispPreviewGeometry && dispPreviewParentMap) ||
                  (geometry === paintGeometry && paintFlat);
   if (!mapped) return null;
-  const out = new Uint8Array(triCount);
+  const out = new Ctor(triCount);
   for (let t = 0; t < triCount; t++) out[t] = base[_baseFaceOf(t, geometry)] || 0;
   return out;
+}
+
+/** Axis the linked parts' texture turns are about: the cylinder axis (working space). */
+function _partPivot() {
+  return {
+    x: settings.cylinderCenterX ?? (currentBounds ? currentBounds.center.x : 0),
+    y: settings.cylinderCenterY ?? (currentBounds ? currentBounds.center.y : 0),
+  };
+}
+
+/** Write each corner's part texture turn (radians) onto the mesh on screen. */
+function _syncPartTexAngles(geometry) {
+  if (!geometry) return;
+  const angles = currentParts && currentParts.texAngles;
+  const anyTurn = angles && angles.some(a => a !== 0);
+  if (!anyTurn) {
+    if (geometry.getAttribute('partTexAngle')) geometry.deleteAttribute('partTexAngle');
+    return;
+  }
+  const part = _perBaseFaceOn(currentParts.triPart, geometry, Uint16Array);
+  if (!part) return;
+  const posCount = geometry.attributes.position.count;
+  const attr = _ensureAttr(geometry, 'partTexAngle', posCount, 1, 0.0);
+  const a = attr.array;
+  for (let t = 0; t < part.length; t++) {
+    const r = angles[part[t]] * Math.PI / 180;
+    a[t * 3] = a[t * 3 + 1] = a[t * 3 + 2] = r;
+  }
+  attr.needsUpdate = true;
+}
+
+/** Turn positions (and normals) about Z through (cx, cy) by `rad`, in place. */
+function _turnAboutZ(positions, normals, rad, cx, cy) {
+  const cs = Math.cos(rad), sn = Math.sin(rad);
+  for (let i = 0; i < positions.length; i += 3) {
+    const dx = positions[i] - cx, dy = positions[i + 1] - cy;
+    positions[i]     = cx + cs * dx - sn * dy;
+    positions[i + 1] = cy + sn * dx + cs * dy;
+  }
+  if (normals) {
+    for (let i = 0; i < normals.length; i += 3) {
+      const nx = normals[i], ny = normals[i + 1];
+      normals[i]     = cs * nx - sn * ny;
+      normals[i + 1] = sn * nx + cs * ny;
+    }
+  }
+}
+
+/** Build the Linked Parts panel: one texture-turn slider per part. */
+function _renderLinkedPartsPanel() {
+  const section = document.getElementById('linked-parts-section');
+  const rows = document.getElementById('linked-parts-rows');
+  if (!section || !rows) return;
+  rows.textContent = '';
+  section.classList.toggle('hidden', !currentParts);
+  if (!currentParts) return;
+  currentParts.names.forEach((name, p) => {
+    const row = document.createElement('div');
+    row.className = 'form-row slider-row';
+    const label = document.createElement('label');
+    label.textContent = `${name} turn (°)`;
+    label.title = 'Turns this part\'s texture anticlockwise about the cylinder axis, seen from above.';
+    const range = document.createElement('input');
+    range.type = 'range'; range.min = '0'; range.max = '25'; range.step = '0.5';
+    range.value = String(currentParts.texAngles[p]);
+    const val = document.createElement('input');
+    val.type = 'number'; val.className = 'val'; val.min = '0'; val.max = '25'; val.step = '0.5';
+    val.value = String(currentParts.texAngles[p]);
+    const set = (v) => {
+      v = Math.max(0, Math.min(25, +v || 0));
+      currentParts.texAngles[p] = v;
+      range.value = String(v); val.value = String(v);
+      updatePreview();
+    };
+    range.addEventListener('input', () => set(range.value));
+    val.addEventListener('change', () => set(val.value));
+    range.addEventListener('dblclick', () => set(0));
+    const id = `linked-turn-${p}`;
+    range.id = id; label.htmlFor = id;
+    row.append(label, range, val);
+    rows.appendChild(row);
+  });
 }
 
 // Debug panel: dump vertex coords + edge stats for the *visually picked*
@@ -4170,6 +4256,7 @@ function loadDefaultCube() {
   currentPoseTrans = new THREE.Vector3();
   currentStlName  = 'cube_50x50x50';
   currentParts    = null;
+  _renderLinkedPartsPanel();
   currentStlExt   = '.stl';
   checkAmplitudeWarning();
 
@@ -4370,6 +4457,7 @@ async function handleModelFile(file, stepSettings = null, preloaded = null) {
     const _extMatch = file.name.match(/\.(stl|obj|3mf|step|stp)$/i);
     currentStlExt   = _extMatch ? _extMatch[0].toLowerCase() : '';
     currentParts    = (preloaded && preloaded.parts) || null;
+    _renderLinkedPartsPanel();
     checkAmplitudeWarning();
 
     // Surface the STEP conversion verdict without blocking the user.
@@ -5324,6 +5412,8 @@ function _materialSettings(preview) {
     // Outline wrap: the shader maps it as cylindrical until the mesh on screen has its places.
     outlineWrapReady: _owReadyOn(_displayGeometry()),
     outlineWrapMean:  _owWrap ? _owWrap.meanLength : 1,
+    partPivotX: _partPivot().x,
+    partPivotY: _partPivot().y,
   };
 }
 
@@ -5358,6 +5448,7 @@ function updatePreview() {
 
   // Ensure the per-layer mask attributes are current before rendering
   updateFaceMask(activeGeo);
+  _syncPartTexAngles(activeGeo);
   _syncOutlineWrap(activeGeo);
 
   const preview = _previewLayers();
@@ -5797,6 +5888,11 @@ async function _exportLinkedParts(inputs, linked, myToken) {
     const sub = slicePipelineInput(inputs, triPart, p, jointFaces);
     if (!sub) continue;
     _progressPart = { k: p, n, name: names[p] };
+    // Texture turn: turning the texture by +a = texturing the part turned by
+    // −a, then turning the result back by +a (preview: previewMaterial.js).
+    const turn = (currentParts.texAngles[p] || 0) * Math.PI / 180;
+    const pivot = _partPivot();
+    if (turn) _turnAboutZ(sub.positions, null, -turn, pivot.x, pivot.y);
     const result = await runPipeline({
       ...sub,
       settings: _owSettings(settings),
@@ -5808,6 +5904,7 @@ async function _exportLinkedParts(inputs, linked, myToken) {
     if (result.safetyCapHit) warnings.add(t('warnings.safetyCapHit'));
     if (result.lockedOverBudget) warnings.add(t('warnings.preserveOverBudget'));
 
+    if (turn) _turnAboutZ(result.positions, result.normals, turn, pivot.x, pivot.y);
     _restoreOriginalPose(result.positions, result.normals);
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.BufferAttribute(result.positions, 3));
@@ -6383,6 +6480,7 @@ function adoptBakedGeometry(geometry, bounds, opts = {}) {
   currentBounds   = bounds;
   currentStlName  = `${currentStlName}_baked`;
   currentParts    = null;   // the baked mesh's triangles no longer map to the parts
+  _renderLinkedPartsPanel();
   checkAmplitudeWarning();
 
   geometry = currentGeometry;
