@@ -4591,6 +4591,10 @@ async function handleModelFile(file, stepSettings = null, preloaded = null) {
     triangleCentroids = adjData.centroids;
     triangleFaceNormals = adjData.faceNormals;
     _createPaintTree(adjData);
+    // Fork: every model starts fully masked — Include Only with nothing
+    // selected — so only surfaces you paint get textured. (A loaded project
+    // restores its own mode afterwards.)
+    setSelectionMode(true);
     updateMeshDiagnostics(adjData, currentGeometry.attributes.position.count / 3);
 
     // Carry scale, offset, rotation, and all other tuning across model swaps —
