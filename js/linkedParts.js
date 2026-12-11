@@ -135,18 +135,35 @@ export function findJointFaces(pos, triPart, tol = 0.02) {
     }
   }
 
+  // A face counts as a joint face when ANY of several points spread over it
+  // lies on an opposing face of another part — the centre alone misses long
+  // CAD slivers (a ring fan from inner to outer radius) whose centre falls
+  // just past the other part's edge, which then pins the joint edge there.
   const OPPOSED = -0.95; // normals within ~18° of exactly opposite
+  const W = [
+    [1/3, 1/3, 1/3],
+    [0.9, 0.05, 0.05], [0.05, 0.9, 0.05], [0.05, 0.05, 0.9],      // near each corner
+    [0.475, 0.475, 0.05], [0.05, 0.475, 0.475], [0.475, 0.05, 0.475], // near each edge's middle
+  ];
   for (let t = 0; t < n; t++) {
-    const px = cen[t*3], py = cen[t*3+1], pz = cen[t*3+2];
-    const list = cells.get((ci(px, minX, gx) * gy + ci(py, minY, gy)) * gz + ci(pz, minZ, gz));
-    if (!list) continue;
-    const part = triPart[t];
-    for (const u of list) {
-      if (triPart[u] === part) continue;
-      const nx = nrm[u*3], ny = nrm[u*3+1], nz = nrm[u*3+2];
-      if (nrm[t*3]*nx + nrm[t*3+1]*ny + nrm[t*3+2]*nz > OPPOSED) continue;
-      if (pointOnTriangle(pos, u, px, py, pz, nx, ny, nz, tol)) { out[t] = 1; break; }
+    const b = t * 9, part = triPart[t];
+    const tnx = nrm[t*3], tny = nrm[t*3+1], tnz = nrm[t*3+2];
+    let hit = false;
+    for (let s = 0; s < W.length && !hit; s++) {
+      const [w0, w1, w2] = W[s];
+      const px = w0*pos[b] + w1*pos[b+3] + w2*pos[b+6];
+      const py = w0*pos[b+1] + w1*pos[b+4] + w2*pos[b+7];
+      const pz = w0*pos[b+2] + w1*pos[b+5] + w2*pos[b+8];
+      const list = cells.get((ci(px, minX, gx) * gy + ci(py, minY, gy)) * gz + ci(pz, minZ, gz));
+      if (!list) continue;
+      for (const u of list) {
+        if (triPart[u] === part) continue;
+        const nx = nrm[u*3], ny = nrm[u*3+1], nz = nrm[u*3+2];
+        if (tnx*nx + tny*ny + tnz*nz > OPPOSED) continue;
+        if (pointOnTriangle(pos, u, px, py, pz, nx, ny, nz, tol)) { hit = true; break; }
+      }
     }
+    if (hit) out[t] = 1;
   }
   return out;
 }

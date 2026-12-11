@@ -7,4 +7,4 @@
 // logged on startup. Keep in sync with package.json when cutting a release.
 // Not to be confused with PROJECT_VERSION in main.js, which versions the
 // .bumpmesh project file format independently.
-export const APP_VERSION = '1.5.4-linked.11';  // fork: linked parts (cbowes/stlsTexturizer)
+export const APP_VERSION = '1.5.4-linked.12';  // fork: linked parts (cbowes/stlsTexturizer)
