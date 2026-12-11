@@ -2391,6 +2391,39 @@ function _partPivot() {
   };
 }
 
+/**
+ * Turn direction per part: the topmost part (highest centre in Z) turns
+ * anticlockwise seen from above, every other part clockwise — so the sliders
+ * work against each other the way screw-together parts do.
+ */
+function _partTurnSigns() {
+  if (!currentParts) return null;
+  if (currentParts.turnSigns) return currentParts.turnSigns;
+  const n = currentParts.names.length;
+  const lo = new Float64Array(n).fill(Infinity), hi = new Float64Array(n).fill(-Infinity);
+  const pos = currentGeometry.attributes.position.array, tp = currentParts.triPart;
+  for (let t = 0; t < tp.length; t++) {
+    const p = tp[t];
+    for (let k = 2; k < 9; k += 3) {
+      const z = pos[t * 9 + k];
+      if (z < lo[p]) lo[p] = z;
+      if (z > hi[p]) hi[p] = z;
+    }
+  }
+  let top = 0;
+  for (let p = 1; p < n; p++) if (lo[p] + hi[p] > lo[top] + hi[top]) top = p;
+  const signs = new Int8Array(n).fill(-1);
+  signs[top] = 1;
+  currentParts.turnSigns = signs;
+  return signs;
+}
+
+/** Signed texture turn of part p in radians (anticlockwise positive, seen from +Z). */
+function _partTurnRad(p) {
+  const signs = _partTurnSigns();
+  return (currentParts.texAngles[p] || 0) * (signs ? signs[p] : 1) * Math.PI / 180;
+}
+
 /** Write each corner's part texture turn (radians) onto the mesh on screen. */
 function _syncPartTexAngles(geometry) {
   if (!geometry) return;
@@ -2406,7 +2439,7 @@ function _syncPartTexAngles(geometry) {
   const attr = _ensureAttr(geometry, 'partTexAngle', posCount, 1, 0.0);
   const a = attr.array;
   for (let t = 0; t < part.length; t++) {
-    const r = angles[part[t]] * Math.PI / 180;
+    const r = _partTurnRad(part[t]);
     a[t * 3] = a[t * 3 + 1] = a[t * 3 + 2] = r;
   }
   attr.needsUpdate = true;
@@ -2437,12 +2470,14 @@ function _renderLinkedPartsPanel() {
   rows.textContent = '';
   section.classList.toggle('hidden', !currentParts);
   if (!currentParts) return;
+  const signs = _partTurnSigns();
   currentParts.names.forEach((name, p) => {
+    const dir = signs[p] > 0 ? 'anticlockwise' : 'clockwise';
     const row = document.createElement('div');
     row.className = 'form-row slider-row';
     const label = document.createElement('label');
-    label.textContent = `${name} turn (°)`;
-    label.title = 'Turns this part\'s texture anticlockwise about the cylinder axis, seen from above.';
+    label.textContent = `${name} turn (° ${signs[p] > 0 ? '↺' : '↻'})`;
+    label.title = `Turns this part's texture ${dir} about the cylinder axis, seen from above.`;
     const range = document.createElement('input');
     range.type = 'range'; range.min = '0'; range.max = '25'; range.step = '0.5';
     range.value = String(currentParts.texAngles[p]);
@@ -5890,7 +5925,7 @@ async function _exportLinkedParts(inputs, linked, myToken) {
     _progressPart = { k: p, n, name: names[p] };
     // Texture turn: turning the texture by +a = texturing the part turned by
     // −a, then turning the result back by +a (preview: previewMaterial.js).
-    const turn = (currentParts.texAngles[p] || 0) * Math.PI / 180;
+    const turn = _partTurnRad(p);
     const pivot = _partPivot();
     if (turn) _turnAboutZ(sub.positions, null, -turn, pivot.x, pivot.y);
     const result = await runPipeline({
