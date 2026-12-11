@@ -142,6 +142,12 @@ export function snapBottomToFlat(geometry, bottomZ, tol = 0.1) {
   for (let i = 0; i < vertCount; i++) inc[start[vid[i]] + cursor[vid[i]]++] = i;
 
   const FOLD_COS = Math.cos(75 * Math.PI / 180);
+  // Only snap where the surface is already a flat base: every face at the
+  // position must face within FLAT_DEG of straight down. A rounded edge resting
+  // on the plate is never flattened then — within 0.1 mm of the plate a curve
+  // of radius r is tilted up to acos(1 - 0.1/r), far beyond this; at 3° the
+  // most any curved surface can move is r·(1 − cos 3°) ≈ 0.0014·r.
+  const FLAT_COS = Math.cos(3 * Math.PI / 180);
   const dirtyTri = new Uint8Array(triCount);
   const _zs = new Float64Array(3);
 
@@ -168,6 +174,7 @@ export function snapBottomToFlat(geometry, bottomZ, tol = 0.1) {
       const nnx = ouy*nvz - nuz*ovy, nny = nuz*ovx - oux*nvz, nnz = oux*ovy - ouy*ovx;
 
       const o2 = onx*onx + ony*ony + onz*onz;
+      if (o2 > 1e-20 && !(onz < 0 && onz * onz >= FLAT_COS * FLAT_COS * o2)) { ok = false; break; } // not a flat base
       const n2 = nnx*nnx + nny*nny + nnz*nnz;
       if (n2 < 1e-20) { ok = false; break; }      // would collapse to zero area
       if (o2 < 1e-20) continue;                    // already degenerate — can't judge rotation
